@@ -27,3 +27,7 @@ vite.config.ts.timestamp-*
 __pycache__/
 data/
 data_analysis/
+
+# ide
+.claude/
+.vscode/
