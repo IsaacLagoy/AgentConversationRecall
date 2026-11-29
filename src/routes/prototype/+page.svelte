@@ -6,9 +6,11 @@
 	import {
 		quiz,
 		buildQuiz,
+		ensureCard,
 		startQuiz,
 		savedReview,
 		clearReview,
+		resetQuiz,
 		type Card
 	} from '#lib/review.svelte.js';
 
@@ -18,16 +20,16 @@
 
 	let tab = $state<'points' | 'quiz'>('points');
 	let confidence = $state<number | null>(null);
+	let dialog = $state<HTMLDialogElement>();
+	let step = $state<'rate' | 'confirm' | 'leave'>('rate');
 	let focus = $state<{ index: number; text: string } | null>(null);
 	let hovered = $state<number | null>(null);
 	let review = $state<ReturnType<typeof savedReview>>(null);
 
-	const unlocked = $derived(ready.length >= 2 && confidence !== null && confidence >= 3);
 	const due = $derived(review !== null && review.dueAt <= Date.now());
+	const midQuiz = $derived(quiz.loading || quiz.results.some((r) => r === null));
 	// Hide the chat while cards are being answered so recall comes from memory, not the screen
-	const hideChat = $derived(
-		tab === 'quiz' && (quiz.loading || quiz.results.some((r) => r === null))
-	);
+	const hideChat = $derived(tab === 'quiz' && midQuiz);
 
 	$effect(() => {
 		review = savedReview();
@@ -41,21 +43,60 @@
 		if (tab === 'quiz' && !quiz.loading && !quiz.cards.length) tab = 'points';
 	});
 
-	function add(text: string, source?: number) {
-		addToSummary(text, 'keypoints', { source, verify: true });
+	// Each key point gets its flashcard in the background so the quiz can start right away
+	async function add(text: string, source?: number) {
+		const point = await addToSummary(text, 'keypoints', { source, verify: true });
+		if (point) ensureCard(point);
 	}
 
+	// Evidence is marked in the chat only while its key point or card is hovered
 	function showSource(index: number | undefined, text: string) {
-		if (index === undefined) return;
-		// Reassign so clicking the same point twice scrolls again
-		focus = null;
-		queueMicrotask(() => (focus = { index, text }));
+		focus = index === undefined ? null : { index, text };
 	}
 
-	async function startFromPoints() {
-		if (!unlocked || confidence === null) return;
+	function clearSource() {
+		focus = null;
+	}
+
+	function openQuizPrompt() {
+		if (!ready.length) return;
+		confidence = null;
+		step = 'rate';
+		dialog?.showModal();
+	}
+
+	// Low confidence gets one nudge to keep studying before the quiz starts
+	function takeQuiz() {
+		if (confidence === null) return;
+		if (step === 'rate' && confidence <= 3) {
+			step = 'confirm';
+			return;
+		}
+		dialog?.close();
 		tab = 'quiz';
-		await buildQuiz($state.snapshot(ready), confidence);
+		buildQuiz(ready, confidence);
+	}
+
+	// Leaving mid-quiz asks first, and leaving always drops the quiz back to the no-quiz state
+	function openPointsTab() {
+		if (tab !== 'quiz') return;
+		if (midQuiz) {
+			step = 'leave';
+			dialog?.showModal();
+		} else leaveQuiz();
+	}
+
+	function leaveQuiz() {
+		dialog?.close();
+		clearSource();
+		resetQuiz();
+		tab = 'points';
+	}
+
+	// A quiz already underway just switches tabs, otherwise ask for confidence first
+	function openQuizTab() {
+		if (quiz.loading || quiz.cards.length) tab = 'quiz';
+		else openQuizPrompt();
 	}
 
 	function startDueReview() {
@@ -85,7 +126,8 @@
 		}
 	}
 
-	function sourceOfCard(card: Card) {
+	function sourceOfCard(card: Card | null) {
+		if (!card) return clearSource();
 		const point = points.find((p) => p.source === card.source && p.concept === card.concept);
 		showSource(card.source, point?.highlight ?? '');
 	}
@@ -93,10 +135,7 @@
 
 <main class="flex h-screen flex-col">
 	<header class="flex items-baseline gap-3 border-b px-6 py-3">
-		<h1 class="text-xl font-bold">Recall<span class="text-violet-600">Lab</span></h1>
-		<p class="text-sm text-gray-500">
-			Chat with the tutor, highlight what matters, then test yourself
-		</p>
+		<h1 class="text-xl font-bold">Recal<span class="text-violet-600">Lab</span></h1>
 	</header>
 
 	<div class="grid min-h-0 flex-1 grid-cols-2 gap-6 p-4">
@@ -150,19 +189,18 @@
 						'flex-1 rounded-full px-4 py-1.5',
 						tab === 'points' && 'bg-white font-semibold shadow-sm'
 					]}
-					onclick={() => (tab = 'points')}>Key points</button
+					onclick={openPointsTab}>Key points</button
 				>
 				<button
 					role="tab"
 					aria-selected={tab === 'quiz'}
-					disabled={!unlocked && !quiz.cards.length}
-					title={unlocked ? '' : 'Unlocks when you have 2+ key points and feel ready'}
+					disabled={!ready.length && !quiz.cards.length}
+					title={ready.length || quiz.cards.length ? '' : 'Add a key point to unlock the quiz'}
 					class={[
 						'flex-1 rounded-full px-4 py-1.5 disabled:text-gray-400',
 						tab === 'quiz' && 'bg-white font-semibold shadow-sm'
 					]}
-					onclick={() => (tab = 'quiz')}
-					>{unlocked || quiz.cards.length ? 'Quiz' : '🔒 Quiz'}</button
+					onclick={openQuizTab}>Quiz</button
 				>
 			</div>
 
@@ -174,14 +212,18 @@
 							{#each points as p (p.id)}
 								<li>
 									<button
+										type="button"
+										disabled={p.loading}
 										class={[
-											'-mx-2 block w-full rounded-lg px-2 py-1 text-left transition-colors hover:bg-gray-50',
+											'-mx-2 block w-full cursor-default rounded-lg px-2 py-1 text-left transition-colors outline-none hover:bg-gray-50 focus-visible:bg-gray-50 focus-visible:outline-2 focus-visible:outline-violet-500',
 											hovered !== null &&
 												p.source === hovered &&
 												'bg-amber-50 ring-1 ring-amber-300'
 										]}
-										disabled={p.loading}
-										onclick={() => showSource(p.source, p.highlight)}
+										onmouseenter={() => !p.loading && showSource(p.source, p.highlight)}
+										onmouseleave={clearSource}
+										onfocus={() => !p.loading && showSource(p.source, p.highlight)}
+										onblur={clearSource}
 									>
 										{#if p.loading}
 											<span class="text-gray-400 italic"
@@ -193,10 +235,6 @@
 											{#if p.check && !p.check.supported}
 												<span class="mt-0.5 block text-xs text-amber-700"
 													>⚠ May not match the chat: {p.check.issue}</span
-												>
-											{:else if p.check}
-												<span class="mt-0.5 block text-xs text-green-700"
-													>✓ Checked against the chat</span
 												>
 											{/if}
 										{/if}
@@ -232,49 +270,82 @@
 
 					{#if ready.length}
 						<p class="mt-1 text-xs text-gray-400">
-							Click a key point to see where it came from in the chat.
+							Hover over or tab to a key point to see where it came from in the chat.
 						</p>
 					{/if}
 
-					<div class="mt-4 rounded-xl bg-gray-50 p-4">
-						<p class="text-sm font-semibold">How well do you know this now?</p>
-						<div class="mt-2 flex gap-2" role="radiogroup" aria-label="Confidence from 1 to 5">
-							{#each [1, 2, 3, 4, 5] as n (n)}
-								<button
-									role="radio"
-									aria-checked={confidence === n}
-									class={[
-										'h-9 w-9 rounded-full border text-sm',
-										confidence === n ? 'border-violet-600 bg-violet-600 text-white' : 'bg-white'
-									]}
-									onclick={() => (confidence = n)}>{n}</button
-								>
-							{/each}
-							<span class="ml-2 self-center text-xs text-gray-500"
-								>1 = not at all · 5 = very well</span
-							>
-						</div>
-						{#if confidence !== null && confidence < 3}
-							<p class="mt-2 text-xs text-gray-600">
-								Go over the key points a bit more. The quiz unlocks once you feel ready.
-							</p>
-						{:else if ready.length < 2}
-							<p class="mt-2 text-xs text-gray-600">
-								Add at least 2 key points to unlock the quiz.
-							</p>
-						{/if}
+					<div class="mt-4 flex items-center justify-between gap-3 rounded-xl bg-gray-50 p-4">
+						<p class="text-sm font-semibold">
+							{ready.length ? 'Ready for quiz?' : 'Add at least one key point for quiz.'}
+						</p>
 						<button
-							class="mt-3 rounded-full bg-violet-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-40"
-							disabled={!unlocked}
-							onclick={startFromPoints}>Quiz me</button
+							class="rounded-full bg-violet-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-40"
+							disabled={!ready.length}
+							onclick={openQuizPrompt}>Quiz me</button
 						>
 					</div>
 				</div>
 			{:else}
 				<div class="flex min-h-0 flex-1 flex-col overflow-y-auto">
-					<Quiz onSource={sourceOfCard} />
+					<Quiz onSourceHover={sourceOfCard} />
 				</div>
 			{/if}
 		</section>
 	</div>
+
+	<dialog
+		bind:this={dialog}
+		class="m-auto w-full max-w-sm rounded-2xl p-6 shadow-xl backdrop:bg-black/40"
+	>
+		{#if step === 'rate'}
+			<p class="font-semibold">How well do you know this now?</p>
+			<div class="mt-3 flex gap-2" role="radiogroup" aria-label="Confidence from 1 to 5">
+				{#each [1, 2, 3, 4, 5] as n (n)}
+					<button
+						role="radio"
+						aria-checked={confidence === n}
+						class={[
+							'h-9 w-9 rounded-full border text-sm',
+							confidence === n ? 'border-violet-600 bg-violet-600 text-white' : 'bg-white'
+						]}
+						onclick={() => (confidence = n)}>{n}</button
+					>
+				{/each}
+			</div>
+			<p class="mt-2 text-xs text-gray-500">1 = not at all · 5 = very well</p>
+			<div class="mt-5 flex items-center justify-end gap-3">
+				<button class="text-sm text-gray-500 underline" onclick={() => dialog?.close()}
+					>Cancel</button
+				>
+				<button
+					class="rounded-full bg-violet-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-40"
+					disabled={confidence === null}
+					onclick={takeQuiz}>Take quiz</button
+				>
+			</div>
+		{:else if step === 'leave'}
+			<p class="font-semibold">Leave the quiz?</p>
+			<p class="mt-1 text-sm text-gray-600">Your progress on this quiz will be lost.</p>
+			<div class="mt-5 flex justify-end gap-3">
+				<button class="rounded-full border px-4 py-2 text-sm" onclick={() => dialog?.close()}
+					>Stay in quiz</button
+				>
+				<button
+					class="rounded-full bg-violet-600 px-4 py-2 text-sm font-medium text-white"
+					onclick={leaveQuiz}>Leave quiz</button
+				>
+			</div>
+		{:else}
+			<p class="font-semibold">We recommend at least a 4 confidence before taking the quiz.</p>
+			<div class="mt-5 flex justify-end gap-3">
+				<button class="rounded-full border px-4 py-2 text-sm" onclick={() => dialog?.close()}
+					>Keep studying</button
+				>
+				<button
+					class="rounded-full bg-violet-600 px-4 py-2 text-sm font-medium text-white"
+					onclick={takeQuiz}>Quiz me</button
+				>
+			</div>
+		{/if}
+	</dialog>
 </main>

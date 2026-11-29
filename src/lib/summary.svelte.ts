@@ -15,6 +15,8 @@ export type SummaryItem = {
 	source?: number;
 	// Result of the accuracy check, when one was requested
 	check?: SummaryCheck;
+	// Flashcard made once for a key point and reused by every quiz
+	card?: { question: string; answer: string };
 	loading: boolean;
 };
 
@@ -47,6 +49,7 @@ export async function addToSummary(
 		const { content, answer, concept, check } = await res.json();
 		const item = summary.items.find((i) => i.id === id);
 		if (item) Object.assign(item, { content, answer, concept, check, loading: false });
+		return item;
 	} catch (err) {
 		summary.items = summary.items.filter((i) => i.id !== id);
 		console.error(err);

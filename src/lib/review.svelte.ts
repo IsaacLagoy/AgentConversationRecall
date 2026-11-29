@@ -16,36 +16,57 @@ export const quiz = $state({
 	confidence: null as number | null
 });
 
+// Bumped on every new or abandoned quiz so stale card loads are ignored
+let quizRun = 0;
+
+// In-flight card requests keyed by key point id so a card is never requested twice
+// eslint-disable-next-line svelte/prefer-svelte-reactivity -- bookkeeping only, nothing renders from it
+const pending = new Map<number, Promise<void>>();
+
+// Make the key point's flashcard unless it already has one or one is on the way
+export function ensureCard(point: SummaryItem) {
+	if (point.card) return Promise.resolve();
+	let job = pending.get(point.id);
+	if (!job) {
+		job = makeCard(point).finally(() => pending.delete(point.id));
+		pending.set(point.id, job);
+	}
+	return job;
+}
+
+async function makeCard(point: SummaryItem) {
+	try {
+		const res = await fetch('/api/summarize', {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				mode: 'flashcards',
+				highlight: `${point.concept}: ${point.content}`,
+				messages: $state.snapshot(chat.messages),
+				summary: []
+			})
+		});
+		if (!res.ok) throw new Error(`Flashcard failed with ${res.status}`);
+		const { content, answer } = await res.json();
+		point.card = { question: content, answer };
+	} catch (err) {
+		// Left without a card so the next quiz tries again
+		console.error(err);
+	}
+}
+
+// Points must be the live summary items so generated cards are saved on them
 export async function buildQuiz(points: SummaryItem[], confidence: number) {
+	const run = ++quizRun;
 	quiz.loading = true;
 	quiz.confidence = confidence;
-	const messages = $state.snapshot(chat.messages);
-	const made = await Promise.all(
-		points.map(async (p) => {
-			try {
-				const res = await fetch('/api/summarize', {
-					method: 'POST',
-					headers: { 'Content-Type': 'application/json' },
-					body: JSON.stringify({
-						mode: 'flashcards',
-						highlight: `${p.concept}: ${p.content}`,
-						messages,
-						summary: []
-					})
-				});
-				if (!res.ok) throw new Error(`Flashcard failed with ${res.status}`);
-				const { content, answer } = await res.json();
-				return { question: content, answer, concept: p.concept, source: p.source } as Card;
-			} catch (err) {
-				console.error(err);
-				return null;
-			}
-		})
+	await Promise.all(points.map(ensureCard));
+	// A quiz left while its cards were loading must not start once they arrive
+	if (run !== quizRun) return;
+	const cards = points.flatMap((p) =>
+		p.card ? [{ ...p.card, concept: p.concept, source: p.source }] : []
 	);
-	startQuiz(
-		made.filter((c): c is Card => c !== null),
-		confidence
-	);
+	startQuiz(cards, confidence);
 }
 
 export function startQuiz(cards: Card[], confidence: number | null) {
@@ -56,6 +77,7 @@ export function startQuiz(cards: Card[], confidence: number | null) {
 }
 
 export function resetQuiz() {
+	quizRun++;
 	startQuiz([], null);
 }
 

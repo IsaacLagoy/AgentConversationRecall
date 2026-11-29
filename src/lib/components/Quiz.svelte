@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { quiz, resetQuiz, scheduleReview, type Card } from '#lib/review.svelte.js';
 
-	let { onSource }: { onSource?: (card: Card) => void } = $props();
+	// Called with the hovered missed card, or null when the pointer leaves
+	let { onSourceHover }: { onSourceHover?: (card: Card | null) => void } = $props();
 
 	let index = $state(0);
 	let flipped = $state(false);
@@ -54,6 +55,7 @@
 
 	function restart() {
 		reminder = null;
+		onSourceHover?.(null);
 		index = 0;
 		resetQuiz();
 	}
@@ -80,18 +82,27 @@
 
 		{#if missed.length}
 			<div>
-				<p class="mb-2 text-sm font-semibold">Cards you missed</p>
+				<p class="text-sm font-semibold">Cards you missed</p>
+				{#if onSourceHover}
+					<p class="mb-2 text-xs text-gray-500">
+						Hover over or tab to a card to see it in the chat.
+					</p>
+				{/if}
 				<ul class="flex flex-col gap-2">
 					{#each missed as card (card.question)}
-						<li class="rounded-lg border p-3 text-sm">
-							<p class="font-medium">{card.question}</p>
-							<p class="text-gray-600">{card.answer}</p>
-							{#if card.source !== undefined && onSource}
-								<button
-									class="mt-1 text-xs text-violet-700 underline"
-									onclick={() => onSource(card)}>See it in the chat</button
-								>
-							{/if}
+						<li>
+							<button
+								type="button"
+								disabled={!onSourceHover}
+								class="block w-full cursor-default rounded-lg border p-3 text-left text-sm transition-colors outline-none hover:bg-gray-50 focus-visible:bg-gray-50 focus-visible:outline-2 focus-visible:outline-violet-500"
+								onmouseenter={() => onSourceHover?.(card)}
+								onmouseleave={() => onSourceHover?.(null)}
+								onfocus={() => onSourceHover?.(card)}
+								onblur={() => onSourceHover?.(null)}
+							>
+								<span class="block font-medium">{card.question}</span>
+								<span class="block text-gray-600">{card.answer}</span>
+							</button>
 						</li>
 					{/each}
 				</ul>
@@ -194,7 +205,7 @@
 	}
 	.front {
 		transform: rotateY(0deg);
-		background: #fffdf7;
+		background: #fff;
 		border: 1px solid #e7e5e4;
 		font-size: 1.25rem;
 		font-weight: 500;
@@ -202,8 +213,8 @@
 	}
 	.back {
 		transform: rotateY(180deg);
-		background: #4f46e5;
-		border: 1px solid #4338ca;
+		background: #7c3aed;
+		border: 1px solid #6d28d9;
 		font-size: 1.1rem;
 		color: #fff;
 	}

@@ -83,7 +83,7 @@
 				onmouseleave={() => onHover?.(null)}
 				class={[
 					'max-w-[75%] rounded-2xl px-4 py-2 whitespace-pre-wrap transition-shadow',
-					m.role === 'user' ? 'self-end bg-blue-500 text-white' : 'self-start bg-gray-200',
+					m.role === 'user' ? 'self-end bg-violet-600 text-white' : 'self-start bg-gray-200',
 					focus?.index === i && 'ring-2 ring-amber-400'
 				]}
 			>
@@ -111,7 +111,7 @@
 				</ol>
 			{/if}
 		{/each}
-		{#if chat.loading}<p class="self-start rounded-2xl bg-gray-200 px-4 py-2">...</p>{/if}
+		{#if chat.loading}<p class="self-start rounded-2xl bg-gray-200 px-4 py-2">Thinking...</p>{/if}
 	</div>
 
 	<form onsubmit={submit} class="mt-4 flex gap-2">
@@ -120,7 +120,7 @@
 			class="flex-1 rounded-full border px-4 py-2 outline-none"
 			placeholder="Message"
 		/>
-		<button class="rounded-full bg-blue-500 px-4 text-white" disabled={chat.loading}>Send</button>
+		<button class="rounded-full bg-violet-600 px-4 text-white" disabled={chat.loading}>Send</button>
 	</form>
 </div>
 
